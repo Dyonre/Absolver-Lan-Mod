@@ -1,7 +1,7 @@
 # Loader source (`version.dll`)
 
-`lannative.c` builds `version.dll`, a proxy DLL the game loads from its own folder. Every export is forwarded to the real
-`System32\version.dll`. The loader inline-hooks game functions by RVA, does its work on the game thread inside a hook on
+`lannative.c` builds `version.dll`, a proxy DLL the game loads from its own folder. Its exports are forwarded to
+`KERNELBASE` (never to `System32\version.dll` for what the game imports, see `gen_headers.py`). The loader inline-hooks game functions by RVA, does its work on the game thread inside a hook on
 `UGameEngine::Tick` (wrapped in SEH), and refuses to patch when the live bytes differ from the expected ones. It only runs when the game was
 started with `-NoEAC` (the launcher does that).
 

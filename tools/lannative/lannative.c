@@ -2,7 +2,7 @@
 // Loader core for Absolver: mod loading, the script extender and LAN host/join (offline / LAN play only; no EAC or online-service involvement).
 //
 // This DLL is installed AS version.dll next to Absolver-Win64-Shipping.exe. The game imports version.dll, Windows loads this copy
-// (version.dll is not a KnownDLL), every export is forwarded to the real System32 copy (version_exports.h), and the code below
+// (version.dll is not a KnownDLL), every export is forwarded to the real code (version_exports.h), and the code below
 // patches the game's own functions with inline hooks.
 //
 // A hook on UGameEngine::Tick runs the loader's per-frame work on the game thread. Host ("<map>?listen") and join
