@@ -337,6 +337,13 @@ static void mods_mount_all(void *self) {
             wchar_t sigpath[MAX_PATH]; wcscpy(sigpath, fullbs); { size_t L = wcslen(sigpath); if (L > 4) wcscpy(sigpath + L - 4, L".sig"); }
             int sig_ok = GetFileAttributesW(sigpath) != INVALID_FILE_ATTRIBUTES;
             if (!sig_ok && have_sigsrc) { sig_ok = CopyFileW(sigsrc, sigpath, TRUE); logf_("mods: %s/%s had no .sig - %s", me->name, paks[k], sig_ok ? "created one (copy of the game's own)" : "could not create one"); }
+            if (sig_ok) {                                                          // a malformed .sig stops the game later, on another thread: never mount that pak
+                FILE *sf = _wfopen(sigpath, L"rb"); int good = sf && modpak_sig_ok(sf); if (sf) fclose(sf);
+                if (!good) {
+                    mods_warn("%s/%s has a damaged .sig file - NOT mounted (delete the .sig: a new one is created at the next start)", me->name, paks[k]);
+                    RPT("[FAILED] %s/%s  damaged .sig file\r\n", me->name, paks[k]); free(entries); continue;
+                }
+            }
             uint8_t r = 0;
             if (!sig_ok) logf_("mods: %s/%s SKIPPED (no .sig and none could be created)", me->name, paks[k]);
             else __try { r = mount(self, full, order, NULL); } __except (EXCEPTION_EXECUTE_HANDLER) { logf_("mods: EXCEPTION 0x%08lX while mounting %s", GetExceptionCode(), paks[k]); }

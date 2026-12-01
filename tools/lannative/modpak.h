@@ -36,6 +36,14 @@ static int modpak_footer_ok(FILE *f) {
     return 1;
 }
 
+// The .sig beside a pak: 64 bytes, a chunk count (int32), then 4 bytes per chunk. The engine stops the game when the header is short or the count is
+// not positive, so a file like that is never handed to it. The table itself is not checked: the game accepts a short or foreign one. Returns 1 = usable.
+static int modpak_sig_ok(FILE *f) {
+    unsigned char head[68]; int32_t count;
+    if (_fseeki64(f, 0, SEEK_SET) || fread(head, 1, sizeof head, f) != sizeof head) return 0;
+    memcpy(&count, head + 64, 4); return count > 0;
+}
+
 // Returns the number of entries (>= 0) with *out malloc'd (free it), or -1 for an unsupported/malformed/encrypted index.
 // index_hash (optional) receives the footer's index SHA-1: it changes whenever any file in the pak changes.
 // rejected (optional): entries the path rules dropped ("..", above the engine root, too long); first_bad gets the first one's raw mount+name.

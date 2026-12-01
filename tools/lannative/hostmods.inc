@@ -514,6 +514,8 @@ static void hm_mount_fromhost(void *self, PakMount_t mount, int *position, uint6
             if (!hm_check_pak_file(full, &ini, ih, why, sizeof why)) { logf_("host mods: %s/%s NOT mounted: %s", mod, names[k], why); continue; }
             wcscpy(sig, full); wcscpy(sig + wcslen(sig) - 4, L".sig");
             if (GetFileAttributesW(sig) == INVALID_FILE_ATTRIBUTES && (!have_sigsrc || !CopyFileW(sigsrc, sig, TRUE))) { logf_("host mods: %s/%s NOT mounted: no .sig and none could be created", mod, names[k]); continue; }
+            { FILE *sf = _wfopen(sig, L"rb"); int good = sf && modpak_sig_ok(sf); if (sf) fclose(sf);
+              if (!good) { logf_("host mods: %s/%s NOT mounted: damaged .sig file", mod, names[k]); continue; } }
             wchar_t fwd[MAX_PATH]; wcscpy(fwd, full); for (wchar_t *c = fwd; *c; c++) if (*c == L'\\') *c = L'/';
             uint8_t r = 0; uint32_t order = mod_read_order(*position, k);
             __try { r = mount(self, fwd, order, NULL); } __except (EXCEPTION_EXECUTE_HANDLER) { logf_("host mods: EXCEPTION 0x%08lX mounting %s/%s", GetExceptionCode(), mod, names[k]); }
