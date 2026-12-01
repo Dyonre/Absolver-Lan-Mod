@@ -150,6 +150,12 @@ function Run {
             else { Say 'version.dll.off is not ours: left alone.' }
         }
         if (Test-Path -LiteralPath $launcherCopy) { Remove-Item -LiteralPath $launcherCopy -Force; Say 'Removed AbsolverModLauncher.exe.' }
+        # The launcher's folder link is normally gone when the game exits. [IO.Directory]::Delete without recursion removes the link
+        # itself (or an empty folder) and can never delete what the link points to; Remove-Item -Recurse would follow it.
+        $linkDir = Join-Path $env:LOCALAPPDATA 'GleamLoader'; $link = Join-Path $linkDir 'game'
+        foreach ($p in $link, $linkDir) {
+            if (Test-Path -LiteralPath $p) { try { [IO.Directory]::Delete($p); if ($p -eq $link) { Say 'Removed the launcher''s folder link.' } } catch { Say ('Left in place: {0}' -f $p) } }
+        }
         Say 'Your Mods folder was left in place.'
         return
     }
