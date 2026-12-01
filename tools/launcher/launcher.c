@@ -269,6 +269,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show) {
     wchar_t cl[4096];
     if (build_game_cmdline(cl, 4096, sexe, 1, argc, argv) < 0) { fail(L"Command line too long."); return 5; }
     logf_(L"starting: %ls", cl);
+    SetErrorMode(SEM_FAILCRITICALERRORS);   // inherited by the game: a DLL that cannot be loaded ends it with an exit code (reported below) instead of system error boxes
     STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
     if (!CreateProcessW(sexe, cl, NULL, NULL, FALSE, 0, NULL, sbin, &si, &pi)) {
         wchar_t m[200]; swprintf(m, 200, L"Could not start the game (Windows error %lu).", GetLastError()); fail(m); return 6;
