@@ -17,6 +17,10 @@ Absolver\Binaries\Win64\LanNative\launch.txt ("modded" or "vanilla"). To see the
 How it works
   Modded: Steam's Play button normally runs Absolver.exe, the EasyAntiCheat launcher, and EasyAntiCheat refuses a modified game.
   The game itself has an offline switch (-NoEAC); the launcher starts Absolver-Win64-Shipping.exe with it and waits for the game to exit.
+  It starts the exe through a folder link (a junction, %LOCALAPPDATA%\GleamLoader\game, pointing at the game folder) that exists only
+  while the game runs. Reason: after a Vanilla start Windows can keep loading DLLs from the game exe's own folder first for the normal
+  path, and on recent Windows versions the old runtime DLL there then ends a direct start with error 0xC0000139. The link path is not
+  affected. No game file is changed. If the link cannot be made (the drive is not NTFS), the game starts from its own folder.
   Vanilla: the launcher renames Binaries\Win64\version.dll to version.dll.off, so the game loads no loader, then runs the original
   launcher (Absolver.exe.eac) with your options and waits for the game to exit. The next Modded start renames version.dll back.
 
@@ -27,6 +31,7 @@ Options (add them to the game's Steam launch options)
   -Modded   start modded without asking.
   -Vanilla  start vanilla without asking.
   -NoMods   start the loader without mods, if a mod stops the game from starting.
+  -NoLink   Modded: start from the game folder itself, without the folder link.
   Anything else is passed on to the game (in both modes).
   AbsolverModLauncher.exe --migrate   moves the extra paks in Content\Paks into their own folders under Mods (they then load only in
                                       Modded starts, in Mods\loadorder.txt order).

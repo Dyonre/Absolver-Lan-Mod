@@ -7,7 +7,8 @@
 // The choice can be remembered (LanNative\launch.txt: "vanilla" or "modded"); holding Shift while the game starts asks again.
 // Use: double-click it in the game folder, or Steam > Properties > Launch options:  "<path>\AbsolverModLauncher.exe" %command%
 // Flags: -Modded / -Vanilla (skip the question), --setup (copy the Steam launch option to the clipboard),
-// --migrate (move non-vanilla paks from Content\Paks into Mods\ and exit), -NoMods (passed to the game; the mod loader honours it).
+// --migrate (move non-vanilla paks from Content\Paks into Mods\ and exit), -NoMods (passed to the game; the mod loader honours it),
+// -NoLink (Modded: start from the game folder itself instead of through the folder link %LOCALAPPDATA%\GleamLoader\game).
 // It also works installed AS Absolver.exe (what the installer does): Steam's Play button then shows the question with no launch option.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -17,6 +18,7 @@
 #include <stdarg.h>
 #include <shellapi.h>
 #include "args.h"
+#include "link.h"
 #pragma comment(lib, "comctl32.lib")   // TaskDialogIndirect needs Common Controls 6, hence the manifest dependency below
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
@@ -246,11 +248,29 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show) {
     }
     logf_(L"version.dll (LanNative proxy) %ls", exists(dll) ? L"present" : L"NOT present - the game will start without mods");
 
+    // Start through a folder link. After an EasyAntiCheat start Windows can keep "load DLLs from the exe's own folder first" for the
+    // game's normal path. A direct start then loads the 2015 ucrtbase.dll that ships beside the game exe, and on Windows versions whose
+    // system DLLs need newer exports from it the process ends with 0xC0000139 before any code runs. Windows keeps that state per path
+    // spelling, so the same exe started through a junction is not affected. No game file is changed. The link is not used with -NoLink,
+    // while <exe>.local exists (a start then would give the link path the same state), or when it cannot be made (not NTFS).
+    wchar_t lroot[MAX_PATH], lbin[MAX_PATH], lexe[MAX_PATH], dotlocal[MAX_PATH + 8]; const wchar_t *sexe = exe, *sbin = bin; int linked = 0;
+    swprintf(dotlocal, MAX_PATH + 8, L"%ls.local", exe);
+    DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lroot, MAX_PATH), lerr = 0;
+    if (has_arg(argc, argv, L"-NoLink")) logf_(L"link: off (-NoLink)");
+    else if (exists(dotlocal)) logf_(L"link: not used, %ls.local exists (is the game already running?)", GAME_EXE);
+    else if (!ln || ln > MAX_PATH - 100) logf_(L"link: not used, LOCALAPPDATA is not usable");
+    else {
+        wcscat(lroot, L"\\GleamLoader"); CreateDirectoryW(lroot, NULL); wcscat(lroot, L"\\game");
+        swprintf(lbin, MAX_PATH, L"%ls\\%ls", lroot, REL_BIN); swprintf(lexe, MAX_PATH, L"%ls\\%ls", lbin, GAME_EXE);
+        if (link_ensure(lroot, root, &lerr) && exists(lexe)) { sexe = lexe; sbin = lbin; linked = 1; logf_(L"link: %ls -> %ls", lroot, root); }
+        else logf_(L"link: could not make %ls -> %ls (Windows error %lu); starting from the game folder", lroot, root, lerr);
+    }
+
     wchar_t cl[4096];
-    if (build_game_cmdline(cl, 4096, exe, 1, argc, argv) < 0) { fail(L"Command line too long."); return 5; }
+    if (build_game_cmdline(cl, 4096, sexe, 1, argc, argv) < 0) { fail(L"Command line too long."); return 5; }
     logf_(L"starting: %ls", cl);
     STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, cl, NULL, NULL, FALSE, 0, NULL, bin, &si, &pi)) {
+    if (!CreateProcessW(sexe, cl, NULL, NULL, FALSE, 0, NULL, sbin, &si, &pi)) {
         wchar_t m[200]; swprintf(m, 200, L"Could not start the game (Windows error %lu).", GetLastError()); fail(m); return 6;
     }
     DWORD t0 = GetTickCount();
@@ -258,8 +278,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show) {
     DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
     DWORD secs = (GetTickCount() - t0) / 1000;
     logf_(L"game exited: code 0x%08lX after %lu s", code, secs);
+    if (linked && RemoveDirectoryW(lroot)) logf_(L"link: removed");   // the link exists only while the game runs; this removes the link, not the game folder
     if (secs < 10 && code != 0) {
-        wchar_t m[600]; swprintf(m, 600, L"The game closed after %lu seconds (exit code 0x%08lX).\n\nSee LanNative\\launcher.log and LanNative\\lannative.log in the game's Binaries\\Win64 folder. Try starting with -NoMods.", secs, code);
+        wchar_t m[900]; swprintf(m, 900, L"The game closed after %lu seconds (exit code 0x%08lX).\n\nSee LanNative\\launcher.log and LanNative\\lannative.log in the game's Binaries\\Win64 folder. Try starting with -NoMods.%ls", secs, code,
+            code != 0xC0000139 ? L"" : linked ? L"\n\n0xC0000139: Windows could not load a DLL the game needs." :
+            L"\n\n0xC0000139: Windows loaded the old runtime DLL beside the game exe. The launcher normally avoids this by starting the game through a folder link, which was not used this time (launcher.log says why).");
         MessageBoxW(NULL, m, L"Absolver Mod Launcher", MB_OK | MB_ICONWARNING);
     }
     return 0;

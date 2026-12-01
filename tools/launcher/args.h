@@ -35,7 +35,7 @@ static int launch_mode(int argc, wchar_t **argv, const char *saved, int shift) {
 // minus launcher-only flags and minus any -NoEAC of their own (a vanilla start must keep EasyAntiCheat on).
 // Returns the number of characters written, or -1 if cap is too small.
 static int build_game_cmdline(wchar_t *out, size_t cap, const wchar_t *exe, int noeac, int argc, wchar_t **argv) {
-    static const wchar_t *const own[] = { L"--setup", L"--migrate", L"-NoEAC", L"-Vanilla", L"-Modded" };
+    static const wchar_t *const own[] = { L"--setup", L"--migrate", L"-NoEAC", L"-Vanilla", L"-Modded", L"-NoLink" };
     int n = swprintf(out, cap, noeac ? L"\"%ls\" -NoEAC" : L"\"%ls\"", exe);
     if (n < 0) return -1;
     for (int i = 1; i < argc; i++) {

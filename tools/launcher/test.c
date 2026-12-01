@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "args.h"
+#include "link.h"
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 static void cmdx(const wchar_t *expect, int noeac, int argc, wchar_t **argv) {
@@ -28,7 +29,7 @@ int main(void) {
     CHECK(launch_mode(1, a1, "", 0) == MODE_ASK); CHECK(launch_mode(1, a1, "ask", 0) == MODE_ASK);
     CHECK(launch_mode(5, v1, "modded", 1) == MODE_VANILLA);        /* the command line wins over Shift and the saved choice */
     CHECK(launch_mode(2, v2, "vanilla", 0) == MODE_MODDED);
-    wchar_t small[10]; CHECK(build_game_cmdline(small, 10, L"C:\\g\\Shipping.exe", 1, 1, a1) < 0);
+    wchar_t tiny[10]; CHECK(build_game_cmdline(tiny, 10, L"C:\\g\\Shipping.exe", 1, 1, a1) < 0);
     CHECK(has_arg(3, a3, L"-nomods")); CHECK(!has_arg(2, a3, L"-nomods"));
     CHECK(is_vanilla_pak_name(L"pakchunk0-WindowsNoEditor.pak")); CHECK(is_vanilla_pak_name(L"PAKCHUNK2-windowsnoeditor.sig"));
     CHECK(!is_vanilla_pak_name(L"pakchunk3-HarderDownfall1.5.3.pak")); CHECK(!is_vanilla_pak_name(L"pakchunk3-WindowsNoEditor.pak"));
@@ -41,6 +42,22 @@ int main(void) {
     CHECK(mod_folder_name(L"a:b*c.pak", nm, 64) && !wcscmp(nm, L"a_b_c"));
     CHECK(!mod_folder_name(L".pak", nm, 64)); CHECK(!mod_folder_name(L"toolong.pak", nm, 4));
     CHECK(mod_folder_name(L"ends.dots...pak", nm, 64) && !wcscmp(nm, L"ends.dots"));
-    printf(fails ? "FAILED %d\n" : "all launcher arg checks passed\n", fails);
+    wchar_t *n1[] = { L"l.exe", L"-NoLink", L"-windowed" };              cmd(L"\"C:\\g\\Shipping.exe\" -NoEAC -windowed", 3, n1);
+    /* folder link: create, reuse, repoint, and never touch something that is not a link */
+    wchar_t tmp[MAX_PATH], base[MAX_PATH], a[MAX_PATH], b[MAX_PATH], l[MAX_PATH], f[MAX_PATH]; DWORD e = 0;
+    GetTempPathW(MAX_PATH, tmp); swprintf(base, MAX_PATH, L"%lslauncher_test_%lu", tmp, GetCurrentProcessId());
+    swprintf(a, MAX_PATH, L"%ls\\a", base); swprintf(b, MAX_PATH, L"%ls\\b", base); swprintf(l, MAX_PATH, L"%ls\\link", base);
+    CHECK(CreateDirectoryW(base, NULL) && CreateDirectoryW(a, NULL) && CreateDirectoryW(b, NULL));
+    swprintf(f, MAX_PATH, L"%ls\\in_a.txt", a); HANDLE h = CreateFileW(f, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL); CHECK(h != INVALID_HANDLE_VALUE); CloseHandle(h);
+    CHECK(link_ensure(l, a, &e) && link_same_dir(l, a));                              /* created */
+    swprintf(f, MAX_PATH, L"%ls\\in_a.txt", l); CHECK(GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES);   /* a's file is visible through it */
+    CHECK(link_ensure(l, a, &e) && link_same_dir(l, a));                              /* reused */
+    CHECK(link_ensure(l, b, &e) && link_same_dir(l, b) && !link_same_dir(l, a));      /* repointed */
+    swprintf(f, MAX_PATH, L"%ls\\in_a.txt", a); CHECK(GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES);   /* repointing deleted nothing in a */
+    CHECK(!link_ensure(a, b, &e) && e == ERROR_ALREADY_EXISTS && GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES);   /* a real folder is refused and kept */
+    CHECK(!link_ensure(f, b, &e));                                                    /* so is a file */
+    CHECK(RemoveDirectoryW(l) && GetFileAttributesW(b) != INVALID_FILE_ATTRIBUTES);   /* removing the link keeps its target */
+    DeleteFileW(f); RemoveDirectoryW(a); RemoveDirectoryW(b); RemoveDirectoryW(base);
+    printf(fails ? "FAILED %d\n" : "all launcher checks passed\n", fails);
     return fails != 0;
 }
