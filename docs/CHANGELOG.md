@@ -1,5 +1,15 @@
 # Changes
 
+## 5.5.0
+
+**Fixes**
+* A mod pak whose `.sig` file is damaged (shorter than 68 bytes or with no entries in its header) is no longer mounted: the game stopped at startup on such a file. The log and the Mods tab name the pak; deleting the `.sig` lets the next start create a new one (`docs/MODS.md`).
+* `version.dll` forwards its Windows exports to `KERNELBASE` instead of to its own name, so the game also starts when Windows redirects its DLL loading (`.local` file next to the game exe).
+* Launcher: before every start it checks the DLLs beside the game. A Vanilla start sets aside every DLL in `Binaries\Win64` that the game does not ship (renamed to `.off`) and refuses to start if one stays; a Modded start puts them back and refuses to start without `version.dll`.
+
+**TestKit**
+* `test_ai off` holds the AI until `test_ai on`: the game restarting an NPC's behaviour tree no longer switches it back on.
+
 ## 5.4.0
 
 **Loader window (F1) and world menu (F2)**
