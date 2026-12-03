@@ -23,6 +23,10 @@ game's own `pakchunk0`-`2` from there, and the Mods tab counts the skipped ones 
 (`AbsolverModLauncher.exe --migrate` moves the ones directly in `Content\Paks`; move paks in subfolders by hand), or set `content_paks = all` in `LanNative\config.txt` to load them as well. Vanilla
 starts load them as before.
 
+Every pak needs a `.sig` file of the same name beside it. If a mod ships a pak without one, the loader creates it (a copy of the game's own). If the `.sig` file is
+damaged (shorter than 68 bytes, or a header entry count of 0 or less: the game would stop on it), the loader does not mount that pak and logs `<mod>/<pak> has a damaged .sig file`; delete that `.sig` and the
+next start creates a new one.
+
 ## mod.json
 ```json
 { "id": "MyMod", "name": "My Mod", "version": "1.0.0", "api": 2, "author": "...", "description": "...",
