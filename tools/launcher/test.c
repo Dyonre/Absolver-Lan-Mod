@@ -42,6 +42,14 @@ int main(void) {
     CHECK(mod_folder_name(L"a:b*c.pak", nm, 64) && !wcscmp(nm, L"a_b_c"));
     CHECK(!mod_folder_name(L".pak", nm, 64)); CHECK(!mod_folder_name(L"toolong.pak", nm, 4));
     CHECK(mod_folder_name(L"ends.dots...pak", nm, 64) && !wcscmp(nm, L"ends.dots"));
+    /* stock DLLs come from the game's own file list; anything else in Binaries\Win64 is a mod DLL */
+    const char *man = "Engine/Binaries/Win64/version.dll\t2019\r\nAbsolver/Binaries/Win64/ucrtbase.dll\t2018-08-03\r\nAbsolver/Binaries/Win64/UCRT/xinput1_3.dll\t2018\n"
+                      "Absolver/Binaries/Win64/XAudio2_7.dll\t2018";
+    CHECK(manifest_lists_bin(man, L"ucrtbase.dll")); CHECK(manifest_lists_bin(man, L"UCRTBASE.DLL")); CHECK(manifest_lists_bin(man, L"XAudio2_7.dll"));
+    CHECK(!manifest_lists_bin(man, L"version.dll"));               /* only in Engine\, not beside the game exe */
+    CHECK(!manifest_lists_bin(man, L"xinput1_3.dll"));             /* only in a subfolder */
+    CHECK(!manifest_lists_bin(man, L"ucrtbase"));                  /* whole name only */
+    CHECK(!manifest_lists_bin(man, L"dwmapi.dll")); CHECK(!manifest_lists_bin("", L"ucrtbase.dll")); CHECK(!manifest_lists_bin(NULL, L"ucrtbase.dll"));
     wchar_t *n1[] = { L"l.exe", L"-NoLink", L"-windowed" };              cmd(L"\"C:\\g\\Shipping.exe\" -NoEAC -windowed", 3, n1);
     /* folder link: create, reuse, repoint, and never touch something that is not a link */
     wchar_t tmp[MAX_PATH], base[MAX_PATH], a[MAX_PATH], b[MAX_PATH], l[MAX_PATH], f[MAX_PATH]; DWORD e = 0;

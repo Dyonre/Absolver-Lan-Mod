@@ -21,8 +21,11 @@ How it works
   while the game runs. Reason: after a Vanilla start Windows can keep loading DLLs from the game exe's own folder first for the normal
   path, and on recent Windows versions the old runtime DLL there then ends a direct start with error 0xC0000139. The link path is not
   affected. No game file is changed. If the link cannot be made (the drive is not NTFS), the game starts from its own folder.
-  Vanilla: the launcher renames Binaries\Win64\version.dll to version.dll.off, so the game loads no loader, then runs the original
-  launcher (Absolver.exe.eac) with your options and waits for the game to exit. The next Modded start renames version.dll back.
+  Vanilla: the launcher renames every mod DLL in Binaries\Win64 to <name>.off, so the game loads no loader, then runs the original
+  launcher (Absolver.exe.eac) with your options and waits for the game to exit. A mod DLL is any DLL there that the game's own file
+  list (Manifest_NonUFSFiles_Win64.txt in the game folder) does not name: version.dll and any other proxy DLL. If one cannot be
+  renamed, or the file list cannot be read, the launcher does not start the game: EasyAntiCheat and online play never run with mod DLLs.
+  The next Modded start renames them back; a Modded start without version.dll is refused.
 
 Install: the installer (tools\installer\Install.bat) keeps the original Absolver.exe as Absolver.exe.eac and puts the launcher in its
 place, so Steam's Play button shows the question. Uninstall.bat puts the original back.

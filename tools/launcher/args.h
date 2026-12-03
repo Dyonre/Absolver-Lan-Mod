@@ -1,5 +1,6 @@
 // Pure command-line logic for AbsolverModLauncher (unit-tested by test.c, no Windows calls).
 #pragma once
+#include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -54,6 +55,18 @@ static int is_vanilla_pak_name(const wchar_t *n) {
     if (_wcsnicmp(n, L"pakchunk", 8) != 0 || n[8] < L'0' || n[8] > L'2') return 0;
     return _wcsicmp(n + 9, L"-WindowsNoEditor.pak") == 0 || _wcsicmp(n + 9, L"-WindowsNoEditor.sig") == 0;
 }
+// True if the text of the game's own file list (Manifest_NonUFSFiles_Win64.txt: one "<path>\t<time>" per line) names
+// Absolver/Binaries/Win64/<name>, i.e. the DLL ships with the game. A name that cannot be written in the list's encoding is not listed.
+static int manifest_lists_bin(const char *manifest, const wchar_t *name) {
+    char want[320]; int n = _snprintf(want, sizeof want, "Absolver/Binaries/Win64/%ls\t", name);
+    if (n <= 0 || n >= (int)sizeof want) return 0;
+    for (const char *p = manifest; p && *p; ) {
+        if (_strnicmp(p, want, n) == 0) return 1;
+        p = strchr(p, '\n'); if (p) p++;
+    }
+    return 0;
+}
+
 // "zzzProxyMod.pak" -> "ProxyMod": drops the extension and a leading "zzz" (the usual load-last prefix), replaces characters that are
 // not allowed in a folder name. Returns 0 if nothing usable is left.
 static int mod_folder_name(const wchar_t *file, wchar_t *out, size_t cap) {

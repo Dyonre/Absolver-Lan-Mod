@@ -1,8 +1,9 @@
 // AbsolverModLauncher - asks "Modded or Vanilla?" and starts Absolver that way.
 // Modded: starts the game exe directly with -NoEAC so proxy-DLL mods (the loader's version.dll etc.) load. Steam's Play button
 // normally runs Absolver.exe, the EasyAntiCheat launcher, which refuses modded DLLs; the game exe has its own offline switch (-NoEAC).
-// Vanilla: renames Binaries\Win64\version.dll to version.dll.off (so the game loads no loader) and runs the original EasyAntiCheat
-// launcher (Absolver.exe.eac, kept by the installer) with EasyAntiCheat on; Modded renames it back. Extra paks in Content\Paks load in Vanilla starts; in Modded starts
+// Vanilla: renames every mod DLL in Binaries\Win64 (version.dll and any other DLL the game's own file list does not name) to <name>.off,
+// refuses to start if one is left, and runs the original EasyAntiCheat launcher (Absolver.exe.eac, kept by the installer) with
+// EasyAntiCheat on. Modded renames them back and refuses to start without version.dll. Extra paks in Content\Paks load in Vanilla starts; in Modded starts
 // the loader mounts only the game's own paks and the Mods folder (its setting content_paks = all mounts them as well).
 // The choice can be remembered (LanNative\launch.txt: "vanilla" or "modded"); holding Shift while the game starts asks again.
 // Use: double-click it in the game folder, or Steam > Properties > Launch options:  "<path>\AbsolverModLauncher.exe" %command%
@@ -15,6 +16,7 @@
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include <shellapi.h>
 #include "args.h"
@@ -50,6 +52,76 @@ static int proc_running(const wchar_t *exe) {
     CloseHandle(s); return found;
 }
 
+// Mode check. Mod DLLs = the *.dll files in Binaries\Win64 that the game's own file list (Manifest_NonUFSFiles_Win64.txt in the game
+// folder) does not name: the loader's version.dll and any other proxy DLL. Vanilla parks them as <name>.off and starts only when none
+// is left; Modded puts parked ones back and starts only when version.dll is there. No list of DLL names is built in.
+static char *g_manifest;   // file list text, NUL-terminated; NULL if it could not be read
+static void load_manifest(const wchar_t *root) {
+    wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%ls\\Manifest_NonUFSFiles_Win64.txt", root);
+    FILE *f = _wfopen(p, L"rb"); if (!f) { logf_(L"mode check: cannot read %ls", p); return; }
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n > 0 && n < 64 * 1024 * 1024 && (g_manifest = (char *)malloc(n + 1)) != NULL) { g_manifest[fread(g_manifest, 1, n, f)] = 0; }
+    fclose(f);
+    logf_(L"mode check: game file list %ls (%ld bytes)", g_manifest ? L"read" : L"NOT usable", n);
+}
+// Lists mod DLLs in bin: parked = 0 looks at *.dll, parked = 1 at *.dll.off (names without ".off"). Writes up to max names, returns the count.
+static int mod_dlls(const wchar_t *bin, int parked, wchar_t (*names)[MAX_PATH], int max) {
+    wchar_t pat[MAX_PATH]; swprintf(pat, MAX_PATH, parked ? L"%ls\\*.dll.off" : L"%ls\\*.dll", bin);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); int n = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        size_t len = wcslen(fd.cFileName);
+        if (parked) { if (len < 8 || _wcsicmp(fd.cFileName + len - 8, L".dll.off")) continue; fd.cFileName[len - 4] = 0; }
+        else if (len < 4 || _wcsicmp(fd.cFileName + len - 4, L".dll")) continue;   // *.dll also matches *.dllx in 8.3 names
+        if (manifest_lists_bin(g_manifest, fd.cFileName)) continue;
+        if (n < max) wcscpy(names[n], fd.cFileName);
+        n++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h); return n;
+}
+#define MAX_MOD_DLLS 32
+// Vanilla: park every mod DLL, then check none is left. Returns 1 when the folder is vanilla.
+static int make_vanilla(const wchar_t *bin) {
+    if (!g_manifest) {
+        fail(L"Vanilla start refused: the game's file list (Manifest_NonUFSFiles_Win64.txt in the game folder) could not be read, so the launcher "
+             L"cannot check that no mod DLL is left beside the game.\n\nIn Steam: right-click Absolver > Properties > Installed Files > Verify integrity of game files, "
+             L"then run the Gleam Loader installer again.");
+        return 0;
+    }
+    wchar_t names[MAX_MOD_DLLS][MAX_PATH]; int n = mod_dlls(bin, 0, names, MAX_MOD_DLLS);
+    for (int i = 0; i < n && i < MAX_MOD_DLLS; i++) {
+        wchar_t dll[MAX_PATH], off[MAX_PATH]; swprintf(dll, MAX_PATH, L"%ls\\%ls", bin, names[i]); swprintf(off, MAX_PATH, L"%ls.off", dll);
+        if (MoveFileExW(dll, off, MOVEFILE_REPLACE_EXISTING)) logf_(L"vanilla: %ls -> %ls.off", names[i], names[i]);
+        else logf_(L"vanilla: could not rename %ls (Windows error %lu)", names[i], GetLastError());
+    }
+    n = mod_dlls(bin, 0, names, MAX_MOD_DLLS);
+    if (n == 0) { logf_(L"mode check: vanilla, no mod DLL in Binaries\\Win64"); return 1; }
+    wchar_t m[1600]; int w = swprintf(m, 1600, L"Vanilla start refused: %d mod DLL(s) are still beside the game, and EasyAntiCheat / online play must never run with them:\n", n);
+    for (int i = 0; i < n && i < MAX_MOD_DLLS && w > 0 && w < 1400; i++) w += swprintf(m + w, 1600 - w, L"\n  %ls", names[i]);
+    if (w > 0 && w < 1500) swprintf(m + w, 1600 - w, L"\n\nClose anything that uses them (the game?) and try again, or start Modded.");
+    fail(m); return 0;
+}
+// Modded: put parked mod DLLs back, then require the loader. Returns 1 when the folder is modded.
+static int make_modded(const wchar_t *bin) {
+    wchar_t names[MAX_MOD_DLLS][MAX_PATH]; int n = mod_dlls(bin, 1, names, MAX_MOD_DLLS);
+    for (int i = 0; i < n && i < MAX_MOD_DLLS; i++) {
+        wchar_t dll[MAX_PATH], off[MAX_PATH]; swprintf(dll, MAX_PATH, L"%ls\\%ls", bin, names[i]); swprintf(off, MAX_PATH, L"%ls.off", dll);
+        if (exists(dll)) logf_(L"modded: %ls and %ls.off both exist: kept %ls", names[i], names[i], names[i]);
+        else if (MoveFileExW(off, dll, 0)) logf_(L"modded: %ls.off -> %ls", names[i], names[i]);
+        else logf_(L"modded: could not rename %ls.off back (Windows error %lu)", names[i], GetLastError());
+    }
+    wchar_t dll[MAX_PATH]; swprintf(dll, MAX_PATH, L"%ls\\version.dll", bin);
+    if (!exists(dll)) {
+        fail(L"Modded start refused: the Gleam Loader (version.dll in Absolver\\Binaries\\Win64) is not installed, so the game would start without the loader "
+             L"or mods.\n\nRun the Gleam Loader installer again, or start Vanilla.");
+        return 0;
+    }
+    n = mod_dlls(bin, 0, names, MAX_MOD_DLLS);
+    logf_(L"mode check: modded, %d mod DLL(s) in Binaries\\Win64 incl. version.dll", n);
+    return 1;
+}
+
 // The question. Returns MODE_MODDED, MODE_VANILLA, or MODE_ASK if the window was closed; *remember = the checkbox.
 static int ask_mode(int *remember) {
     TASKDIALOG_BUTTON b[] = {
@@ -73,7 +145,7 @@ static int ask_mode(int *remember) {
 // Vanilla start: no loader DLL, then the original EasyAntiCheat launcher with the user's args (never -NoEAC). Waits for the game so
 // Steam sees one session (the EAC launcher itself exits once the game is up).
 static int start_vanilla(const wchar_t *root, const wchar_t *bin, const wchar_t *self, int argc, wchar_t **argv) {
-    wchar_t eac[MAX_PATH], dll[MAX_PATH], off[MAX_PATH], cl[4096];
+    wchar_t eac[MAX_PATH], cl[4096];
     swprintf(eac, MAX_PATH, L"%ls\\Absolver.exe.eac", root);                 // the installer keeps the original here
     if (!exists(eac)) {                                                       // launch-option setup: Absolver.exe is still the original
         swprintf(eac, MAX_PATH, L"%ls\\Absolver.exe", root);
@@ -83,13 +155,7 @@ static int start_vanilla(const wchar_t *root, const wchar_t *bin, const wchar_t 
             return 7;
         }
     }
-    swprintf(dll, MAX_PATH, L"%ls\\version.dll", bin); swprintf(off, MAX_PATH, L"%ls\\version.dll.off", bin);
-    if (exists(dll)) {
-        if (!MoveFileExW(dll, off, MOVEFILE_REPLACE_EXISTING)) {
-            wchar_t m[300]; swprintf(m, 300, L"Could not rename version.dll to version.dll.off (Windows error %lu), so the game was not started.", GetLastError()); fail(m); return 8;
-        }
-        logf_(L"vanilla: version.dll -> version.dll.off (no loader this start)");
-    } else logf_(L"vanilla: no version.dll in Binaries\\Win64");
+    if (!make_vanilla(bin)) return 8;
     if (build_game_cmdline(cl, 4096, eac, 0, argc, argv) < 0) { fail(L"Command line too long."); return 5; }
     logf_(L"starting the EasyAntiCheat launcher: %ls", cl);
     STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
@@ -217,6 +283,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show) {
     }
 
     if (!proc_running(L"steam.exe")) { fail(L"Steam is not running. Start Steam first, then run this launcher again."); return 3; }
+    load_manifest(root);
 
     wchar_t choice[MAX_PATH]; swprintf(choice, MAX_PATH, L"%ls\\launch.txt", logdir);
     char saved[32] = ""; int have = 0;
@@ -241,12 +308,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show) {
         if (h == INVALID_HANDLE_VALUE) { fail(L"Could not create steam_appid.txt in the game's Binaries\\Win64 folder (is the game folder read-only?)."); return 4; }
         DWORD w; WriteFile(h, APPID, (DWORD)strlen(APPID), &w, NULL); CloseHandle(h); logf_(L"created steam_appid.txt");
     }
-    wchar_t dll[MAX_PATH], off[MAX_PATH]; swprintf(dll, MAX_PATH, L"%ls\\version.dll", bin); swprintf(off, MAX_PATH, L"%ls\\version.dll.off", bin);
-    if (!exists(dll) && exists(off)) {             // a Vanilla start parked the loader: bring it back
-        if (MoveFileExW(off, dll, 0)) logf_(L"modded: version.dll.off -> version.dll");
-        else logf_(L"modded: could not rename version.dll.off back (error %lu)", GetLastError());
-    }
-    logf_(L"version.dll (LanNative proxy) %ls", exists(dll) ? L"present" : L"NOT present - the game will start without mods");
+    if (!make_modded(bin)) return 9;               // a Vanilla start parked the loader: brings it back, refuses without it
 
     // Start through a folder link. After an EasyAntiCheat start Windows can keep "load DLLs from the exe's own folder first" for the
     // game's normal path. A direct start then loads the 2015 ucrtbase.dll that ships beside the game exe, and on Windows versions whose
