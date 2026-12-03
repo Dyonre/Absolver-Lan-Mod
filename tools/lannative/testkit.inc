@@ -12,7 +12,7 @@
 #include "testkit.h"
 
 typedef struct { uint32_t rva; uint8_t b[16]; const char *name; int state; } TkFn;
-enum { TKF_PREPARE, TKF_DAACTOR, TKF_GUARD, TKF_CANDMG, TKF_PLAYDODGE, TKF_PREPDODGE, TKF_DACTOR, TKF_COUNT };
+enum { TKF_PREPARE, TKF_DAACTOR, TKF_GUARD, TKF_CANDMG, TKF_PLAYDODGE, TKF_PREPDODGE, TKF_DACTOR, TKF_ISORDER, TKF_CANCELORDER, TKF_STARTTREE, TKF_COUNT };
 static TkFn g_tkf[TKF_COUNT] = {
     { 0x3088B0u, { 0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x40,0xFE,0xFF,0xFF,0x48 }, "UAttackComponent::PrepareToLaunchAttack", 0 },
     { 0x2E3090u, { 0x48,0x89,0x5C,0x24,0x10,0x55,0x56,0x57,0x48,0x83,0xEC,0x70,0x0F,0xB6,0xDA,0x48 }, "DelayedActionAttack::DelayedActionAttack", 0 },
@@ -21,6 +21,9 @@ static TkFn g_tkf[TKF_COUNT] = {
     { 0x374D80u, { 0x4C,0x8B,0xDC,0x55,0x56,0x57,0x41,0x54,0x49,0x8D,0xAB,0xA8,0xFE,0xFF,0xFF,0x48 }, "AFightingCharacter::PlayDodgeOrder", 0 },
     { 0x376CE0u, { 0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x55,0x56,0x41,0x56,0x48,0x8D,0x68,0xA1,0x48 }, "AFightingCharacter::PrepareDodge", 0 },
     { 0x2E3010u, { 0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x88,0x51,0x10,0x48,0x8D,0x05 }, "DelayedAction::DelayedAction", 0 },
+    { 0x33AA40u, { 0x48,0x8B,0x89,0x68,0x11,0x00,0x00,0xE9,0xE4,0xCB,0x12,0x00,0xCC,0xCC,0xCC,0xCC }, "ABaseCharacter::IsOrderRunning", 0 },          // (EOrderType, EOrderAccessMode) -> bool
+    { 0x326840u, { 0x0F,0xB6,0x44,0x24,0x28,0x48,0x8B,0x89,0x68,0x11,0x00,0x00,0x88,0x44,0x24,0x28 }, "ABaseCharacter::CancelOrderByType", 0 },       // (EOrderType, blend, bool, bool): the game passes (type, 0, true, true)
+    { 0x11654A0u, { 0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x44 }, "UBehaviorTreeComponent::StartTree", 0 },     // (asset, EBTExecutionMode); 15 clean prologue bytes (hooked: ai hold)
 };
 #define TK_RVA_VFT_DODGE    0x239A320u       // DelayedActionDodge::_vftable_ (slot 0 = its scalar deleting destructor at +0x2E88A0)
 #define TK_OFF_INVINCIBLE   0x2A0            // UHealthComponent::m_bIsInvincible (plain bool; CanBeDamaged reads it with cmp byte ptr [rdi+0x2A0],0 at base+0x35CA1F)
@@ -213,16 +216,69 @@ static int api_p_test_dodge(const AbsApi *self, void *ch, const float dir[3]) {
     return ok;
 }
 
+// ----- ai hold: test_ai(off) keeps the tree stopped until test_ai(on) (testkit.h tk_hold_*). A one-shot StopLogic does not stick: the game starts the tree again by itself -
+// UAIComponent::EquipmentLoadedCallback (async equipment load after a spawn) -> StartBehaviorTreeIfNeeded -> UBehaviorTreeComponent::StartTree, and Blueprint RestartLogic calls
+// (UBehaviorTreeComponent::RestartTree). Every path ends in ProcessPendingInitialize, which cannot be hooked (relative call inside its first 14 bytes); RestartTree neither
+// (jnz rel8 at byte 13). So: (1) StartTree is hooked and refused for a held tree (covers spawn / equipment / RunBehaviorTree before a single node runs); (2) a frame guard
+// re-stops a held tree that runs anyway (the RestartLogic path), cancels the action orders it began that frame and puts the hittable flag back. Both are logged.
+typedef void (*TkStartTree_t)(void *btc, void *asset, uint8_t mode);
+static TkStartTree_t o_tk_start_tree; static int g_tk_hold_hook;            // 0 not tried, 1 installed, -1 failed (then only the frame guard holds)
+static TkHold g_tk_hold[TK_HOLD_MAX]; static int g_tk_nhold; static unsigned g_tk_hold_gen; static const AbsApi *g_tk_hold_api;
+static long g_tk_hold_refused, g_tk_hold_restops;
+static void hk_tk_start_tree(void *btc, void *asset, uint8_t mode) {
+    int i = -1; void *outer = NULL;
+    if (g_tk_nhold) __try { outer = btc ? *(void **)((uint8_t *)btc + 0x20) : NULL; i = tk_hold_find(g_tk_hold, g_tk_nhold, NULL, outer, btc); } __except (EXCEPTION_EXECUTE_HANDLER) { i = -1; }   // UObjectBase::OuterPrivate = the AI controller
+    if (i >= 0) { g_tk_hold[i].asset = asset; g_tk_hold[i].mode = mode; if (g_tk_hold_refused++ < 50) logf_("testkit: ai hold: StartTree REFUSED for %p (tree %p, controller %p) - its AI stays off until 'ai on'", g_tk_hold[i].ch, btc, outer); return; }
+    o_tk_start_tree(btc, asset, mode);
+}
+static int tk_order_running(void *ch, int type) {
+    if (!tk_fn_ok(TKF_ISORDER)) return -1; int r = -1;
+    __try { r = ((char (*)(void *, uint8_t, uint8_t))(g_base + g_tkf[TKF_ISORDER].rva))(ch, (uint8_t)type, 2) != 0; } __except (EXCEPTION_EXECUTE_HANDLER) { r = -1; }   // mode 2 = running or pending
+    return r;
+}
+// cancel the running action orders (TK_ACTION_ORDERS) of a character the way the game does (CancelOrderByType(type, 0, true, true)); returns how many were running, -1 = unavailable
+static int tk_cancel_action_orders(void *ch, char *what, size_t wn) {
+    if (what && wn) what[0] = 0;
+    if (!tk_ptr_ok(ch) || !tk_fn_ok(TKF_CANCELORDER) || !tk_fn_ok(TKF_ISORDER)) return -1; int n = 0; size_t w = 0;
+    for (size_t k = 0; k < sizeof TK_ACTION_ORDERS; k++) {
+        int t = TK_ACTION_ORDERS[k]; if (tk_order_running(ch, t) != 1) continue;
+        __try { ((void (*)(void *, uint8_t, float, uint8_t, uint8_t))(g_base + g_tkf[TKF_CANCELORDER].rva))(ch, (uint8_t)t, 0.0f, 1, 1); n++;
+                if (what && w + 4 < wn) w += (size_t)snprintf(what + w, wn - w, "%s%d", w ? "," : "", t); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { logf_("testkit: cancel order type %d on %p: EXCEPTION 0x%08lX", t, ch, GetExceptionCode()); }
+    }
+    return n;
+}
+static void tk_hold_destroyed(void *ch, int reason, void *user) { (void)reason; (void)user; int n0 = g_tk_nhold; g_tk_nhold = tk_hold_set(g_tk_hold, g_tk_nhold, ch, NULL, NULL, 0); if (g_tk_nhold != n0) logf_("testkit: ai hold: %p destroyed - dropped", ch); }
+static void tk_hold_install(const AbsApi *self) {
+    if (!g_tk_hold_api) { g_tk_hold_api = self; logf_("testkit: ai hold: on_pawn_destroyed -> %d", api_p_on_pawn_destroyed(self, tk_hold_destroyed, NULL)); }
+    if (g_tk_hold_hook) return; g_tk_hold_hook = -1;
+    if (tk_fn_ok(TKF_STARTTREE)) o_tk_start_tree = (TkStartTree_t)api_p_hook_rva(NULL, g_tkf[TKF_STARTTREE].name, g_tkf[TKF_STARTTREE].rva, g_tkf[TKF_STARTTREE].b, 15, (void *)hk_tk_start_tree);
+    if (o_tk_start_tree) g_tk_hold_hook = 1;
+    logf_("testkit: ai hold: StartTree hook %s (frame guard always on)", o_tk_start_tree ? "installed" : "NOT installed - only the frame guard holds a stopped AI");
+}
+
 // ----- test_ai: the AI controller's behaviour tree component (FightingAIController::m_BehaviorComp; BrainComponent of the AIController base class is null for these NPCs): StopLogic("testkit") / RestartLogic. Without its tree an NPC does nothing by itself (no attacks, no guard, no movement).
+static void *tk_brain_of(const AbsApi *self, void *ch, void **ctl_out) {
+    void *ctl = tk_comp(self, ch, "Controller"); void **bp = ctl ? api_p_prop_ptr(self, ctl, "BrainComponent") : NULL; void *brain = bp && tk_ptr_ok(*bp) ? *bp : NULL;
+    if (!brain && ctl) { void **mp = api_p_prop_ptr(self, ctl, "m_BehaviorComp"); if (mp && tk_ptr_ok(*mp)) brain = *mp; }
+    if (!brain) { char cn[100] = "-"; if (ctl) se_name_of(*(void **)((uint8_t *)ctl + 0x10), cn, sizeof cn); logf_("plugin %s: test_ai(%p): no AI brain (controller %p of class %s, BrainComponent slot %p -> %p)", tk_who(self), ch, ctl, cn, (void *)bp, bp ? *bp : NULL); }
+    if (ctl_out) *ctl_out = ctl;
+    return brain;
+}
+static int tk_stop_logic(const AbsApi *self, void *brain) { void *f = api_p_find_function(self, brain, "StopLogic"); wchar_t why[] = L"testkit"; SeFString fs = { why, 8, 8 }; void *args[1] = { &fs }; return f && api_p_call_params(self, brain, f, args, NULL); }
 static int api_p_test_ai(const AbsApi *self, void *ch, int enabled) {
     if (!tk_gate(self, "test_ai", ch)) return 0; int ok = 0;
     __try {
-        void *ctl = tk_comp(self, ch, "Controller"); void **bp = ctl ? api_p_prop_ptr(self, ctl, "BrainComponent") : NULL; void *brain = bp && tk_ptr_ok(*bp) ? *bp : NULL;
-        if (!brain && ctl) { void **mp = api_p_prop_ptr(self, ctl, "m_BehaviorComp"); if (mp && tk_ptr_ok(*mp)) brain = *mp; }
-        if (!brain) { char cn[100] = "-"; if (ctl) se_name_of(*(void **)((uint8_t *)ctl + 0x10), cn, sizeof cn); logf_("plugin %s: test_ai(%p): no AI brain (controller %p of class %s, BrainComponent slot %p -> %p)", tk_who(self), ch, ctl, cn, (void *)bp, bp ? *bp : NULL); return 0; }
-        if (enabled) { void *f = api_p_find_function(self, brain, "RestartLogic"); ok = f && api_p_call_params(self, brain, f, NULL, NULL); }
-        else { void *f = api_p_find_function(self, brain, "StopLogic"); wchar_t why[] = L"testkit"; SeFString fs = { why, 8, 8 }; void *args[1] = { &fs }; ok = f && api_p_call_params(self, brain, f, args, NULL); }
-        logf_("plugin %s: test_ai(%p, %s) -> %d", tk_who(self), ch, enabled ? "restart" : "stop", ok);
+        void *ctl = NULL, *brain = tk_brain_of(self, ch, &ctl); if (!brain) return 0;
+        if (enabled) {                                                                                  // released first: the restart must not be refused
+            int i = tk_hold_find(g_tk_hold, g_tk_nhold, ch, NULL, NULL); void *asset = i >= 0 ? g_tk_hold[i].asset : NULL; int mode = i >= 0 ? g_tk_hold[i].mode : 0;
+            g_tk_nhold = tk_hold_set(g_tk_hold, g_tk_nhold, ch, NULL, NULL, 0);
+            if (asset && o_tk_start_tree) { o_tk_start_tree(brain, asset, (uint8_t)mode); ok = 1; logf_("plugin %s: test_ai(%p): the StartTree the hold refused is replayed (tree asset %p, mode %d)", tk_who(self), ch, asset, mode); }   // a tree whose first start was refused has no asset: RestartLogic alone leaves the NPC idle
+            else { void *f = api_p_find_function(self, brain, "RestartLogic"); ok = f && api_p_call_params(self, brain, f, NULL, NULL); } }
+        else { tk_hold_install(self); if (g_tk_hold_gen != g_se_world_gen) { g_tk_hold_gen = g_se_world_gen; g_tk_nhold = 0; }
+               g_tk_nhold = tk_hold_set(g_tk_hold, g_tk_nhold, ch, ctl, brain, 1); ok = tk_stop_logic(self, brain);
+               if (tk_hold_find(g_tk_hold, g_tk_nhold, ch, NULL, NULL) < 0) logf_("plugin %s: test_ai(%p): hold list full (%d) - this stop is one-shot", tk_who(self), ch, TK_HOLD_MAX); }
+        logf_("plugin %s: test_ai(%p, %s) -> %d (held AIs: %d)", tk_who(self), ch, enabled ? "restart" : "stop + hold", ok, g_tk_nhold);
     } __except (EXCEPTION_EXECUTE_HANDLER) { logf_("plugin %s: test_ai: EXCEPTION 0x%08lX", tk_who(self), GetExceptionCode()); ok = 0; }
     return ok;
 }
@@ -241,6 +297,24 @@ static int api_p_test_hittable(const AbsApi *self, void *ch, int on) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { logf_("plugin %s: test_hittable: EXCEPTION 0x%08lX", tk_who(self), GetExceptionCode()); r = -1; }
     return r;
 }
+
+// frame guard for held AIs: a held tree that runs anyway is stopped again, the action orders it began are cancelled and the hittable flag is put back (StopLogic clears it)
+static void tk_hold_guard(void) {
+    if (!g_tk_nhold || !g_tk_hold_api) return;
+    if (g_tk_hold_gen != g_se_world_gen) { logf_("testkit: ai hold: new world - %d held AIs forgotten", g_tk_nhold); g_tk_hold_gen = g_se_world_gen; g_tk_nhold = 0; return; }
+    static void *f_running; const AbsApi *s = g_tk_hold_api;
+    static const uint8_t hitcmp[7] = { 0x80, 0xB8, 0x40, 0x01, 0x00, 0x00, 0x00 };                   // test_hittable's offset check (cmp byte ptr [rax + 0x140], 0)
+    for (int i = g_tk_nhold - 1; i >= 0; i--) {
+        TkHold *h = &g_tk_hold[i];
+        if (!tk_ptr_ok(h->ch) || !tk_ptr_ok(h->brain)) { logf_("testkit: ai hold: %p gone - dropped", h->ch); g_tk_hold[i] = g_tk_hold[--g_tk_nhold]; continue; }
+        if (!f_running) f_running = api_p_find_function(s, h->brain, "IsRunning"); uint8_t run = 0;
+        if (!f_running || !api_p_call_params(s, h->brain, f_running, NULL, &run) || !run) continue;
+        uint8_t *hit = NULL; void **aic = api_p_prop_ptr(s, h->ch, "m_AIComponent"); if (aic && tk_ptr_ok(*aic) && memcmp(g_base + 0x2C268Au, hitcmp, 7) == 0) hit = (uint8_t *)*aic + 0x140;
+        uint8_t hit0 = hit ? *hit : 0; int st = tk_stop_logic(s, h->brain); char what[64]; int nc = tk_cancel_action_orders(h->ch, what, sizeof what); if (hit) *hit = hit0;
+        if (g_tk_hold_restops++ < 50) logf_("testkit: ai hold: the tree of %p RAN again (not through StartTree) - stopped %d, %d action orders cancelled [%s], hittable kept %d", h->ch, st, nc, what, hit0);
+    }
+}
+LN_SE_TICK(0420, testkit_hold) { __try { tk_hold_guard(); } __except (EXCEPTION_EXECUTE_HANDLER) { static int n; if (n++ < 5) logf_("testkit: ai hold: EXCEPTION 0x%08lX in the frame guard", GetExceptionCode()); } }
 
 static int api_p_test_get_forward(const AbsApi *self, void *actor, float out[3]) {
     (void)self; if (!tk_ptr_ok(actor) || !out) return 0; int ok = 0;

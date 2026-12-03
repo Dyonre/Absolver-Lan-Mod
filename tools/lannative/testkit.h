@@ -101,4 +101,26 @@ static int tk_fall_step(TkFall *s, const void *world, const float l[3], float dr
     return learn ? TK_FALL_LEARN : TK_FALL_NONE;
 }
 
+// ----- ai hold (test_ai off): a stopped behaviour tree stays stopped until test_ai on. The game starts it again by itself (UAIComponent::EquipmentLoadedCallback ->
+// StartBehaviorTreeIfNeeded -> UBehaviorTreeComponent::StartTree after the async equipment load, Blueprint RestartLogic calls), so a one-shot StopLogic does not stick.
+// One entry per held character; a lookup matches any of the three keys (character, its AI controller, the tree component), NULL keys never match.
+#define TK_HOLD_MAX 32
+typedef struct { void *ch, *ctl, *brain, *asset; int mode; } TkHold;     // asset / mode: the last StartTree the hold refused (replayed by test_ai on: a tree that never started has no asset, RestartLogic alone does nothing)
+static int tk_hold_find(const TkHold *h, int n, const void *ch, const void *ctl, const void *brain) {
+    for (int i = 0; i < n; i++) if ((ch && h[i].ch == ch) || (ctl && h[i].ctl == ctl) || (brain && h[i].brain == brain)) return i;
+    return -1;
+}
+// on = 1: add (or refresh the controller / tree of) `ch`; on = 0: drop it. Returns the new count (unchanged when the list is full).
+static int tk_hold_set(TkHold *h, int n, void *ch, void *ctl, void *brain, int on) {
+    int i = tk_hold_find(h, n, ch, NULL, NULL);
+    if (on) { if (i < 0) { if (n >= TK_HOLD_MAX) return n; i = n++; memset(&h[i], 0, sizeof h[i]); } h[i].ch = ch; h[i].ctl = ctl; h[i].brain = brain; return n; }
+    if (i >= 0) h[i] = h[--n];
+    return n;
+}
+
+// ----- order types the character issues itself (EOrderType: 0 None, 1 Attack, 2 Dodge, 3 SpecialAbility, 4 Parried, 5 Hitted, 6 SwitchIdle, 7 Guard, 8 Cancel, 9 Meditate,
+// 10 ChangeQuadrant, 11 Avoided, 12 FreezeFrame, 13 WeaponAction, 14 Spawn, 15 ItemUse, 16 Emote, ...). The ai hold cancels these when a held tree runs anyway; the suffered
+// ones (Parried, Hitted, Avoided, FreezeFrame) and Spawn stay, so a hit being measured still plays out.
+static const uint8_t TK_ACTION_ORDERS[] = { 1, 2, 3, 7, 8, 10, 13, 15, 16 };
+
 #endif
